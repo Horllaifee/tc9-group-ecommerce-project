@@ -7,6 +7,7 @@
 import re                              # Python's built in library for cleaning text (e.g. removing links and symbols)
 import pandas as pd                    # For working with the reviews in table form
 import streamlit as st                 # For building the web app
+import torch                           # The deep-learning library AfroXLMR runs on
 from transformers import pipeline      # For loading and using our AfroXLMR model from Hugging Face
 
 
@@ -27,9 +28,11 @@ MODEL_NAME = "horllaifee/naija-review-afroxlmr"
 @st.cache_resource
 def load_model():
     """
-    A function that loads our fine-tuned AfroXLMR model from Hugging Face
+    A function that loads our fine-tuned AfroXLMR model from Hugging Face.
+    We load it in bfloat16 (half precision), which halves the memory it needs (from about 1.1 GB to about 0.6 GB)
+    while giving practically the same predictions, so it fits on the free Streamlit Community Cloud
     """
-    return pipeline("text-classification", model=MODEL_NAME)
+    return pipeline("text-classification", model=MODEL_NAME, dtype=torch.bfloat16)
 
 
 with st.spinner("Loading our AfroXLMR model (this can take a few minutes the first time)..."):
