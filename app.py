@@ -3,11 +3,11 @@
 # An app that understands how Nigerians write product reviews (including Pidgin)
 # and shows sellers what customers are unhappy about.
 
-# Let's Import the libraries we need for the app
-import re                  # Python's built in library for cleaning text (e.g. removing links, emojis and symbols)
-import joblib              # For loading our saved model and TF-IDF converter
-import pandas as pd        # For working with the reviews in table form
-import streamlit as st     # For building the web app
+# Importing the libraries we need for the app
+import re                              # Python's built in library for cleaning text (e.g. removing links and symbols)
+import pandas as pd                    # For working with the reviews in table form
+import streamlit as st                 # For building the web app
+from transformers import pipeline      # For loading and using our AfroXLMR model from Hugging Face
 
 
 # Let's set up the page: the title on the browser tab, the icon and a wide layout
@@ -18,56 +18,49 @@ st.set_page_config(page_title="Naija Review Analyser", page_icon="🛍️", layo
 # Loading the Model
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+# Our fine-tuned AfroXLMR model is stored on Hugging Face, because it is too large for GitHub (about 1.1 GB)
+MODEL_NAME = "horllaifee/naija-review-afroxlmr"
+
+
 # @st.cache_resource makes the app load the model only once, instead of every time a user clicks something.
-# This makes the app much faster
+# The first time the app starts, it downloads the model from Hugging Face, which can take a few minutes
 @st.cache_resource
 def load_model():
     """
-    A function that loads our final model and TF-IDF converter, which we saved in the notebook
+    A function that loads our fine-tuned AfroXLMR model from Hugging Face
     """
-    model = joblib.load("sentiment_model.pkl")       # The improved Logistic Regression model
-    tfidf = joblib.load("tfidf_vectorizer.pkl")      # The TF-IDF converter (words + character pieces)
-    return model, tfidf
+    return pipeline("text-classification", model=MODEL_NAME)
 
 
-# Let's load the model and the TF-IDF converter
-model, tfidf = load_model()
-
-# The model predicts numbers, so we turn them back into words (the same as in our notebook)
-label_names = {0: "negative", 1: "neutral", 2: "positive"}
+with st.spinner("Loading our AfroXLMR model (this can take a few minutes the first time)..."):
+    model = load_model()
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # Cleaning the Text
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-def clean_text(text):
+def light_clean(text):
     """
-    A function that cleans a single review text.
-    It must be exactly the same as the one in our notebook,
-    otherwise the model will see the text differently from how it was trained
+    A light cleaning function for AfroXLMR: we only remove links, @mentions and extra spaces.
+    It is the same as the one in our notebook, because AfroXLMR understands capital letters, punctuation and emojis
     """
-    # If the text is missing, return an empty string
-    if pd.isna(text):
-        return ""
-
-    # lets convert to lowercase
-    text = str(text).lower()
-
-    # lets remove links (http..., www...) and @user mentions
+    text = str(text)
     text = re.sub(r"http\S+|www\S+", " ", text)
     text = re.sub(r"@\w+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
 
-    # lets replace line breaks with a space
-    text = text.replace("\n", " ")
 
-    # we keep only letters, numbers and spaces (this removes emojis, symbols, punctuation and hidden characters)
+def clean_text(text):
+    """
+    A function that cleans a review for complaint detection (lowercase, letters and numbers only),
+    so our complaint keywords can be matched easily
+    """
+    text = str(text).lower()
+    text = re.sub(r"http\S+|www\S+", " ", text)
+    text = re.sub(r"@\w+", " ", text)
     text = re.sub(r"[^a-z0-9\s]", " ", text)
-
-    # we replace multiple spaces with a single space and remove spaces at the start and end
-    text = re.sub(r"\s+", " ", text).strip()
-
-    return text
+    return re.sub(r"\s+", " ", text).strip()
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -119,20 +112,18 @@ def find_complaints(cleaned_review):
 
 def analyse_reviews(texts):
     """
-    A function that predicts the sentiment of a list of reviews and,
-    for the negative ones, finds what the customer is complaining about.
-    This is the same logic as the analyse_review function in our notebook,
-    but it works on many reviews at once, which is faster for a seller's file
+    A function that predicts the sentiment of a list of reviews with AfroXLMR and,
+    for the negative ones, finds what the customer is complaining about
     """
-    # Let's clean every review
-    cleaned = [clean_text(t) for t in texts]
+    # Let's lightly clean every review for AfroXLMR
+    texts_for_model = [light_clean(t) for t in texts]
 
-    # Let's convert the cleaned reviews into numbers and predict their sentiment
-    predictions = model.predict(tfidf.transform(cleaned))
-    sentiments = [label_names[p] for p in predictions]
+    # Let's predict the sentiment of all reviews in small batches (texts longer than 128 pieces are cut, as in training)
+    results = model(texts_for_model, batch_size=16, truncation=True, max_length=128)
+    sentiments = [r["label"] for r in results]
 
     # We only look for complaints in negative reviews
-    complaints = [find_complaints(c) if s == "negative" else [] for c, s in zip(cleaned, sentiments)]
+    complaints = [find_complaints(clean_text(t)) if s == "negative" else [] for t, s in zip(texts, sentiments)]
 
     return sentiments, complaints
 
@@ -175,7 +166,8 @@ with tab_single:
         # If the review is negative, let's also show what the customer is complaining about
         if sentiment == "negative":
             st.write("**What the customer is complaining about:** " + ", ".join(found))
-            
+
+
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # Tab 2: Analyse a File (for sellers)
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -216,8 +208,9 @@ with tab_file:
 
         # Let's drop empty rows, then analyse all the reviews at once
         data = data.dropna(subset=[column]).copy()
-        with st.spinner("Analysing reviews..."):
-            sentiments, complaints = analyse_reviews(data[column].tolist())
+        data = data[data[column].astype(str).str.strip() != ""]
+        with st.spinner(f"Analysing {len(data)} reviews..."):
+            sentiments, complaints = analyse_reviews(data[column].astype(str).tolist())
 
         # Let's add the results to the seller's data as two new columns
         data["sentiment"] = sentiments
@@ -292,11 +285,12 @@ with tab_about:
         """
 **Group 6 - E-commerce**
 
-- **Model:** Logistic Regression using TF-IDF word and character features
+- **Model:** AfroXLMR, a deep-learning (transformer) model pretrained on African languages including Nigerian Pidgin,
+  fine-tuned on our own data
 - **Trained on:** 13,110 texts from Jumia product reviews, Nigerian Pidgin texts (AfriSenti)
-  and Google Play reviews of the Jumia and Jiji apps
-- **Results:** F1 score (macro) of 0.563 on all test reviews and 0.590 on product reviews,
-  better than VADER (0.456) and TextBlob (0.383)
+  and Google Play reviews of the Jumia and Jiji apps, with corrected labels
+- **Results:** 87.8% accuracy (F1 0.819) on product reviews, and 76.5% accuracy on all texts.
+  Better than our improved Logistic Regression (83.6% on product reviews), VADER and TextBlob
 - **Complaint detection:** keyword matching on negative reviews, including Pidgin phrases
   like "spoil" and "no work"
 
