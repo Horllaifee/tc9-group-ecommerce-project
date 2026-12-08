@@ -11,6 +11,9 @@ import torch                           # The deep-learning library AfroXLMR runs
 from transformers import pipeline      # For loading and using our AfroXLMR model from Hugging Face
 
 
+# The free server is slow with a deep-learning model, so we analyse up to 300 reviews per file
+MAX_REVIEWS = 300
+
 # Let's set up the page: the title on the browser tab, the icon and a wide layout
 st.set_page_config(page_title="Naija Review Analyser", page_icon="🛍️", layout="wide")
 
@@ -212,6 +215,11 @@ with tab_file:
         # Let's drop empty rows, then analyse all the reviews at once
         data = data.dropna(subset=[column]).copy()
         data = data[data[column].astype(str).str.strip() != ""]
+
+        # If the file is very large, we only analyse the first 300 reviews, so the app stays fast
+        if len(data) > MAX_REVIEWS:
+            st.info(f"Your file has {len(data)} reviews. To keep the app fast, we analyse the first {MAX_REVIEWS}.")
+            data = data.head(MAX_REVIEWS)
         with st.spinner(f"Analysing {len(data)} reviews..."):
             sentiments, complaints = analyse_reviews(data[column].astype(str).tolist())
 
